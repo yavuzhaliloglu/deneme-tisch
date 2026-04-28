@@ -100,4 +100,8 @@ typedef struct cc1200_rf_cfg {
   const uint16_t *tsch_timing;
 } cc1200_rf_cfg_t;
 /*---------------------------------------------------------------------------*/
+
+extern const cc1200_rf_cfg_t cc1200_etsi_l_band_rf_cfg;
+extern const cc1200_rf_cfg_t cc1200_etsi_o_band_rf_cfg;
+
 #endif /* CC1200_RF_CFG_H  */
