@@ -48,6 +48,7 @@
 #include "dev/radio.h"
 #include "contiki.h"
 #include "net/netstack.h"
+#include "net/mac/tsch/tsch-duty-cycle.h"
 #include "net/packetbuf.h"
 #include "net/queuebuf.h"
 #include "net/mac/framer/framer-802154.h"
@@ -74,6 +75,13 @@
 #endif
 #ifndef TSCH_DEBUG_SLOT_END
 #define TSCH_DEBUG_SLOT_END()
+#endif
+
+#define LOG_MODULE "MAC"
+#ifndef LOG_CONF_LEVEL_MAC
+#define LOG_LEVEL LOG_LEVEL_INFO
+#else
+#define LOG_LEVEL LOG_CONF_LEVEL_MAC
 #endif
 
 /* Check if TSCH_MAX_INCOMING_PACKETS is power of two */
@@ -622,7 +630,10 @@ PT_THREAD(tsch_tx_slot(struct pt *pt, struct rtimer *t))
           /* limit tx_time to its max value */
           tx_duration = MIN(tx_duration, tsch_timing[tsch_ts_max_tx]);
           /* turn tadio off -- will turn on again to wait for ACK if needed */
+          tsch_dc_record_tx((uint32_t)RTIMERTICKS_TO_US(tx_duration));
           tsch_radio_off(TSCH_RADIO_CMD_OFF_WITHIN_TIMESLOT);
+
+          LOG_INFO("TX %u us on air.\n", (unsigned)RTIMERTICKS_TO_US(tx_duration));
 
           if(mac_tx_status == RADIO_TX_OK) {
             if(do_wait_for_ack) {
