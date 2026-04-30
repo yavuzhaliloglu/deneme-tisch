@@ -583,6 +583,20 @@ PT_THREAD(tsch_tx_slot(struct pt *pt, struct rtimer *t))
         packet_ready = 1;
       }
 
+      /* ETSI EN 300 220-2 §4.3.3: pre-transmission duty cycle check.
+       * If the planned on-air time would exceed the configured limit,
+       * drop this transmission silently. The slot epilogue will report
+       * MAC_TX_ERR to the upper layer via current_packet->ret. */
+      {
+        uint32_t planned_us =
+            (uint32_t)RTIMERTICKS_TO_US(TSCH_PACKET_DURATION(packet_len));
+        if(tsch_dc_check_allowed(planned_us) == TSCH_DC_OVERFLOW) {
+          LOG_INFO("Dropping packet due to duty cycle overflow: %lu us\n", planned_us);
+          mac_tx_status = MAC_TX_ERR;
+          packet_ready = 0;
+        }
+      }
+
 #if LLSEC802154_ENABLED
       if(tsch_is_pan_secured) {
         /* If we are going to encrypt, we need to generate the output in a separate buffer and keep
