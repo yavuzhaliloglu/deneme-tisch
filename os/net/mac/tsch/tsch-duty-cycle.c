@@ -91,6 +91,11 @@ struct dc_bucket {
   uint32_t last_slice_idx;
 };
 
+#if DUTY_CYCLE_TEST_ENABLED
+static uint32_t lifetime_tx_count[TSCH_DC_CHANNEL_NUM];
+static uint32_t lifetime_tx_us[TSCH_DC_CHANNEL_NUM];
+#endif /* DUTY_CYCLE_TEST_ENABLED */
+
 /*---------------------------------------------------------------------------*/
 /* Module state                                                              */
 /*---------------------------------------------------------------------------*/
@@ -137,8 +142,9 @@ current_slice_idx(void)
 {
   clock_time_t now = clock_time();
   clock_time_t elapsed_ticks = now - start_clock;  /* 64-bit, wrap-free */
-  uint32_t elapsed_us =
-      (uint32_t)((uint64_t)elapsed_ticks * 1000000UL / CLOCK_SECOND);
+  // Duty-Cycle TO-DO: Check for much longer test
+  uint64_t elapsed_us =
+      (uint64_t)elapsed_ticks * 1000000UL / CLOCK_SECOND;
   return elapsed_us / TSCH_DC_BUCKET_US;
 }
 
@@ -193,6 +199,10 @@ compute_total_ton_us(uint8_t ch_idx, uint32_t cur_slice)
 void
 tsch_dc_init(void)
 {
+#if DUTY_CYCLE_TEST_ENABLED
+  memset(lifetime_tx_count, 0, sizeof(lifetime_tx_count));
+  memset(lifetime_tx_us, 0, sizeof(lifetime_tx_us));
+#endif
   memset(buckets, 0, sizeof(buckets));
   start_clock = clock_time();
   initialized = 1;
@@ -233,6 +243,10 @@ tsch_dc_record_tx(uint8_t channel, uint32_t tx_duration_us)
   cur_slice = current_slice_idx();
   bucket_idx = (uint8_t)(cur_slice % TSCH_DC_BUCKETS);
 
+#if DUTY_CYCLE_TEST_ENABLED
+  lifetime_tx_count[ch_idx]++;
+  lifetime_tx_us[ch_idx] += tx_duration_us;
+#endif
   refresh_bucket((uint8_t)ch_idx, bucket_idx, cur_slice);
 
   if(tx_duration_us > TSCH_DC_BUCKET_US) {
@@ -322,4 +336,35 @@ tsch_dc_get_current_percent_x100(uint8_t channel)
   return (uint16_t)ratio_x100;
 }
 
+#if DUTY_CYCLE_TEST_ENABLED
+void
+tsch_dc_get_lifetime_stats(uint8_t channel, tsch_dc_lifetime_stats_t *out)
+{
+  int_master_status_t cs;
+  int8_t ch_idx;
+
+  if(out == NULL) {
+    return;
+  }
+
+  /* Default safe values */
+  out->total_tx_count = 0;
+  out->total_tx_us = 0;
+
+  if(!initialized) {
+    return;
+  }
+
+  ch_idx = find_channel_idx(channel);
+  if(ch_idx < 0) {
+    return;
+  }
+
+  /* Atomic read of two related counters */
+  cs = critical_enter();
+  out->total_tx_count = lifetime_tx_count[ch_idx];
+  out->total_tx_us    = lifetime_tx_us[ch_idx];
+  critical_exit(cs);
+}
+#endif /* DUTY_CYCLE_TEST_ENABLED */
 /** @} */

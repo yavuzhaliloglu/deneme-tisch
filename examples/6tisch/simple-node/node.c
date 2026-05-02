@@ -134,8 +134,17 @@ PROCESS_THREAD(dc_monitor_process, ev, data) {
     PROCESS_WAIT_EVENT_UNTIL(etimer_expired(&et));
     for(int i = 0; i < sizeof(TSCH_DEFAULT_HOPPING_SEQUENCE); i++) {
       uint8_t ch = TSCH_DEFAULT_HOPPING_SEQUENCE[i];
-      uint16_t p = tsch_dc_get_current_percent_x100(ch);
-      PRINTF("DC ch%u: %u/10000 bp\n", ch, p);
+      uint16_t bp = tsch_dc_get_current_percent_x100(ch);
+      #if DUTY_CYCLE_TEST_ENABLED
+      tsch_dc_lifetime_stats_t st;
+      tsch_dc_get_lifetime_stats(ch, &st);
+      PRINTF("DC ch%u bp=%u tx=%lu cum=%lu us\n",
+             ch, bp,
+             (unsigned long)st.total_tx_count,
+             (unsigned long)st.total_tx_us);
+      #else
+      PRINTF("DC ch%u bp=%u\n", ch, bp);
+      #endif /* DUTY_CYCLE_TEST_ENABLED */
     }
     etimer_reset(&et);
   }

@@ -165,6 +165,12 @@
 #define TSCH_DC_ENFORCE  1
 #endif
 
+#ifdef DUTY_CYCLE_CONF_TEST_ENABLED
+#define DUTY_CYCLE_TEST_ENABLED  DUTY_CYCLE_CONF_TEST_ENABLED
+#else
+#define DUTY_CYCLE_TEST_ENABLED  1
+#endif
+
 /*---------------------------------------------------------------------------*/
 /* Public types                                                              */
 /*---------------------------------------------------------------------------*/
@@ -276,6 +282,16 @@ tsch_dc_result_t tsch_dc_check_allowed(uint8_t channel, uint32_t planned_tx_us);
  */
 uint16_t tsch_dc_get_current_percent_x100(uint8_t channel);
 
+#if DUTY_CYCLE_TEST_ENABLED
+// TO-DOO: For testing only
+typedef struct {
+  uint32_t total_tx_count;
+  uint32_t total_tx_us;
+} tsch_dc_lifetime_stats_t;
+
+void tsch_dc_get_lifetime_stats(uint8_t channel,
+                                tsch_dc_lifetime_stats_t *out);
+#endif /* DUTY_CYCLE_TEST_ENABLED */
 /** @} */
 /** @} */
 

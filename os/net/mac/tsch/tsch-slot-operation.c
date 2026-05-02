@@ -632,7 +632,15 @@ PT_THREAD(tsch_tx_slot(struct pt *pt, struct rtimer *t))
           /* turn tadio off -- will turn on again to wait for ACK if needed */
           tsch_radio_off(TSCH_RADIO_CMD_OFF_WITHIN_TIMESLOT);
 
-          LOG_INFO("TX %u us on air.\n", (unsigned)RTIMERTICKS_TO_US(tx_duration));
+          /* Record this transmission in the duty cycle observer */
+          tsch_dc_record_tx(tsch_current_channel,
+            (uint32_t)RTIMERTICKS_TO_US(tx_duration));
+
+          LOG_INFO("DC tx ch=%u seqno=%u dur=%u bp=%u\n",
+            tsch_current_channel,
+            seqno,
+            (unsigned)RTIMERTICKS_TO_US(tx_duration),
+            tsch_dc_get_current_percent_x100(tsch_current_channel));
 
           if(mac_tx_status == RADIO_TX_OK) {
             if(do_wait_for_ack) {
@@ -1127,8 +1135,10 @@ PT_THREAD(tsch_slot_operation(struct rtimer *t, void *ptr))
           uint32_t planned_us = (uint32_t)RTIMERTICKS_TO_US(
             TSCH_PACKET_DURATION(queuebuf_datalen(current_packet->qb)));
           if(tsch_dc_check_allowed(tsch_current_channel, planned_us) == TSCH_DC_OVERFLOW){
-            LOG_INFO("DC overflow on ch %u (%u us planned), deferring\n",
-                    tsch_current_channel, (unsigned)planned_us);
+            LOG_INFO("DC defer ch=%u seqno=%u planned=%u\n",
+              tsch_current_channel,
+              queuebuf_attr(current_packet->qb, PACKETBUF_ATTR_MAC_SEQNO),
+              (unsigned)planned_us);
             /* Do NOT spawn tsch_tx_slot. Fall through to slot epilogue
              * which only schedules the next wakeup. */
             tsch_radio_off(TSCH_RADIO_CMD_OFF_FORCE);
