@@ -48,6 +48,10 @@
 /******************* Configure TSCH ********************/
 /*******************************************************/
 
+// #define TSCH_CONF_DC_BUCKET_US  ((uint32_t)100000UL)   /* 100 ms */
+// #define TSCH_CONF_DC_BUCKETS    100                     /* Tobs = 10 sn */
+// #define TSCH_CONF_DC_LIMIT_X100 5                       /* %0.05 */
+
 /* IEEE802.15.4 PANID */
 #define IEEE802154_CONF_PANID 0x81a5
 
@@ -69,6 +73,8 @@
 /************* Other system configuration **************/
 /*******************************************************/
 
+#define LOG_CONF_LEVEL_MAC                         LOG_LEVEL_INFO
+
 /* Logging */
 /* Use the default log level on Z1 to save ROM. */
 #ifndef CONTIKI_TARGET_Z1
@@ -76,7 +82,6 @@
 #define LOG_CONF_LEVEL_TCPIP                       LOG_LEVEL_WARN
 #define LOG_CONF_LEVEL_IPV6                        LOG_LEVEL_WARN
 #define LOG_CONF_LEVEL_6LOWPAN                     LOG_LEVEL_WARN
-#define LOG_CONF_LEVEL_MAC                         LOG_LEVEL_INFO
 /* Do not enable LOG_CONF_LEVEL_FRAMER on SimpleLink,
    that will cause it to print from an interrupt context. */
 #ifndef CONTIKI_TARGET_SIMPLELINK

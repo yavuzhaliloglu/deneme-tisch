@@ -48,6 +48,7 @@
 #include "dev/radio.h"
 #include "contiki.h"
 #include "net/netstack.h"
+#include "net/mac/tsch/tsch-duty-cycle.h"
 #include "net/packetbuf.h"
 #include "net/queuebuf.h"
 #include "net/mac/framer/framer-802154.h"
@@ -74,6 +75,13 @@
 #endif
 #ifndef TSCH_DEBUG_SLOT_END
 #define TSCH_DEBUG_SLOT_END()
+#endif
+
+#define LOG_MODULE "MAC"
+#ifndef LOG_CONF_LEVEL_MAC
+#define LOG_LEVEL LOG_LEVEL_INFO
+#else
+#define LOG_LEVEL LOG_CONF_LEVEL_MAC
 #endif
 
 /* Check if TSCH_MAX_INCOMING_PACKETS is power of two */
@@ -624,6 +632,16 @@ PT_THREAD(tsch_tx_slot(struct pt *pt, struct rtimer *t))
           /* turn tadio off -- will turn on again to wait for ACK if needed */
           tsch_radio_off(TSCH_RADIO_CMD_OFF_WITHIN_TIMESLOT);
 
+          /* Record this transmission in the duty cycle observer */
+          tsch_dc_record_tx(tsch_current_channel,
+            (uint32_t)RTIMERTICKS_TO_US(tx_duration));
+
+          LOG_INFO("DC tx ch=%u seqno=%u dur=%u bp=%u\n",
+            tsch_current_channel,
+            seqno,
+            (unsigned)RTIMERTICKS_TO_US(tx_duration),
+            tsch_dc_get_current_percent_x100(tsch_current_channel));
+
           if(mac_tx_status == RADIO_TX_OK) {
             if(do_wait_for_ack) {
               uint8_t ackbuf[TSCH_PACKET_MAX_LEN];
@@ -965,6 +983,12 @@ PT_THREAD(tsch_rx_slot(struct pt *pt, struct rtimer *t))
                                         packet_duration + tsch_timing[tsch_ts_tx_ack_delay] - RADIO_DELAY_BEFORE_TX, "RxBeforeAck");
                 TSCH_DEBUG_RX_EVENT();
                 NETSTACK_RADIO.transmit(ack_len);
+                
+                rtimer_clock_t ack_duration = TSCH_PACKET_DURATION(ack_len);
+                ack_duration = MIN(ack_duration, tsch_timing[tsch_ts_max_tx]);
+                tsch_dc_record_tx(tsch_current_channel,
+                                  (uint32_t)RTIMERTICKS_TO_US(ack_duration));
+
                 tsch_radio_off(TSCH_RADIO_CMD_OFF_WITHIN_TIMESLOT);
 
                 /* Schedule a burst link iff the frame pending bit was set */
@@ -1102,12 +1126,28 @@ PT_THREAD(tsch_slot_operation(struct rtimer *t, void *ptr))
         /* Actual slot operation */
         if(current_packet != NULL) {
           /* We have something to transmit, do the following:
-           * 1. send
-           * 2. update_backoff_state(current_neighbor)
-           * 3. post tx callback
+           * 1. check if duty cycle is not exceeded, if so, drop packet and skip to end of slot
+           * 2. send
+           * 3. update_backoff_state(current_neighbor)
+           * 4. post tx callback
            **/
-          static struct pt slot_tx_pt;
-          PT_SPAWN(&slot_operation_pt, &slot_tx_pt, tsch_tx_slot(&slot_tx_pt, t));
+
+          uint32_t planned_us = (uint32_t)RTIMERTICKS_TO_US(
+            TSCH_PACKET_DURATION(queuebuf_datalen(current_packet->qb)));
+          if(tsch_dc_check_allowed(tsch_current_channel, planned_us) == TSCH_DC_OVERFLOW){
+            LOG_INFO("DC defer ch=%u seqno=%u planned=%u\n",
+              tsch_current_channel,
+              queuebuf_attr(current_packet->qb, PACKETBUF_ATTR_MAC_SEQNO),
+              (unsigned)planned_us);
+            /* Do NOT spawn tsch_tx_slot. Fall through to slot epilogue
+             * which only schedules the next wakeup. */
+            tsch_radio_off(TSCH_RADIO_CMD_OFF_FORCE);
+          }
+          else{
+            static struct pt slot_tx_pt;
+            PT_SPAWN(&slot_operation_pt, &slot_tx_pt, tsch_tx_slot(&slot_tx_pt, t));
+          }
+          
         } else {
           /* Listen */
           static struct pt slot_rx_pt;

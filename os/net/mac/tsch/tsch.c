@@ -48,6 +48,7 @@
 #include "contiki.h"
 #include "dev/radio.h"
 #include "net/netstack.h"
+#include "net/mac/tsch/tsch-duty-cycle.h"
 #include "net/packetbuf.h"
 #include "net/queuebuf.h"
 #include "net/nbr-table.h"
@@ -999,6 +1000,10 @@ tsch_init(void)
   radio_value_t radio_max_payload_len;
 
   rtimer_clock_t t;
+
+  /* ETSI EN 300 220-2: initialize duty cycle observer
+   * before any TSCH operation can record on-air time. */
+  tsch_dc_init();
 
 #if TSCH_DYNAMIC_TIMESLOT_TEMPLATE
   /* Check that the platform provides a TSCH timeslot timing template */
