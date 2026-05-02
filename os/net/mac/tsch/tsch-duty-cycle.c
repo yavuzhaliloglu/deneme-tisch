@@ -62,7 +62,7 @@
 
 #include "contiki.h"
 #include "sys/critical.h"
-#include "sys/rtimer.h"
+#include "sys/clock.h"
 #include "net/mac/tsch/tsch-duty-cycle.h"
 
 #include <string.h>  /* memset */
@@ -95,29 +95,50 @@ struct dc_bucket {
 /* Module state                                                              */
 /*---------------------------------------------------------------------------*/
 
-static struct dc_bucket buckets[TSCH_DC_BUCKETS];
-static rtimer_clock_t   start_ticks;
-static uint8_t          initialized = 0;
+static struct dc_bucket buckets[TSCH_DC_CHANNEL_NUM][TSCH_DC_BUCKETS];
+static uint8_t channel_info[TSCH_DC_CHANNEL_NUM];
+static clock_time_t start_clock;
+static uint8_t initialized = 0;
 
 /*---------------------------------------------------------------------------*/
 /* Helpers                                                                   */
 /*---------------------------------------------------------------------------*/
 
 /**
+ * \brief Find the index of a channel in the hopping sequence.
+ */
+
+static int8_t find_channel_idx(uint8_t channel) {
+  for(uint8_t i = 0; i < TSCH_DC_CHANNEL_NUM; i++) {
+    if(channel_info[i] == channel) {
+      return i;
+    }
+  }
+  return -1; /* Channel not in hopping sequence */
+}
+
+/**
  * \brief Compute the current global slice index.
  *
- *        Elapsed time is computed using unsigned subtraction relative
- *        to start_ticks, which produces a correct delta even across a
- *        single rtimer wrap. The result is divided by the bucket
- *        duration to yield a monotonically increasing slice index
- *        (subject to the same wrap caveat as elapsed_us).
+ *        Uses clock_time() rather than RTIMER_NOW() for the underlying
+ *        time reference. On platforms where rtimer_clock_t is 16-bit
+ *        (e.g., Cooja mote, Z1), RTIMER_NOW() wraps every ~2 seconds,
+ *        which would corrupt elapsed-time computation across longer
+ *        intervals. clock_time_t is 64-bit by default in Contiki-NG
+ *        and does not wrap in any practical experiment duration.
+ *
+ *        The intermediate elapsed-microseconds value remains uint32_t,
+ *        which wraps after ~71 minutes. For longer continuous runs the
+ *        caller should periodically reset the module or this should be
+ *        promoted to uint64_t.
  */
 static uint32_t
 current_slice_idx(void)
 {
-  rtimer_clock_t now = RTIMER_NOW();
-  rtimer_clock_t elapsed_ticks = now - start_ticks;  /* unsigned, wrap-safe */
-  uint32_t elapsed_us = (uint32_t)RTIMERTICKS_TO_US(elapsed_ticks);
+  clock_time_t now = clock_time();
+  clock_time_t elapsed_ticks = now - start_clock;  /* 64-bit, wrap-free */
+  uint32_t elapsed_us =
+      (uint32_t)((uint64_t)elapsed_ticks * 1000000UL / CLOCK_SECOND);
   return elapsed_us / TSCH_DC_BUCKET_US;
 }
 
@@ -130,13 +151,14 @@ current_slice_idx(void)
  *        be cleared before new data is added.
  */
 static void
-refresh_bucket(uint8_t idx, uint32_t cur_slice)
+refresh_bucket(uint8_t ch_idx, uint8_t bucket_idx, uint32_t cur_slice)
 {
-  if(buckets[idx].last_slice_idx != cur_slice) {
-    buckets[idx].ton_us = 0;
-    buckets[idx].last_slice_idx = cur_slice;
+  if(buckets[ch_idx][bucket_idx].last_slice_idx != cur_slice) {
+    buckets[ch_idx][bucket_idx].ton_us = 0;
+    buckets[ch_idx][bucket_idx].last_slice_idx = cur_slice;
   }
 }
+
 
 /**
  * \brief Sum the on-time of all non-stale buckets.
@@ -150,19 +172,15 @@ refresh_bucket(uint8_t idx, uint32_t cur_slice)
  *        Caller is expected to hold the critical section.
  */
 static uint32_t
-compute_total_ton_us(uint32_t cur_slice)
+compute_total_ton_us(uint8_t ch_idx, uint32_t cur_slice)
 {
   uint32_t total = 0;
   uint8_t i;
 
   for(i = 0; i < TSCH_DC_BUCKETS; i++) {
-    /* Unsigned subtract: if last_slice_idx > cur_slice (impossible in
-     * normal operation but defensive), the result wraps to a very
-     * large number, which trivially exceeds TSCH_DC_BUCKETS and
-     * causes the bucket to be skipped. */
-    uint32_t age = cur_slice - buckets[i].last_slice_idx;
+    uint32_t age = cur_slice - buckets[ch_idx][i].last_slice_idx;
     if(age < TSCH_DC_BUCKETS) {
-      total += buckets[i].ton_us;
+      total += buckets[ch_idx][i].ton_us;
     }
   }
   return total;
@@ -176,7 +194,7 @@ void
 tsch_dc_init(void)
 {
   memset(buckets, 0, sizeof(buckets));
-  start_ticks = RTIMER_NOW();
+  start_clock = clock_time();
   initialized = 1;
   LOG_INFO("Duty cycle observer initialized: %u buckets x %lu us, "
            "Tobs=%lu us, limit=%u (x100)\n",
@@ -184,14 +202,20 @@ tsch_dc_init(void)
            (unsigned long)TSCH_DC_BUCKET_US,
            (unsigned long)TSCH_DC_TOBS_US,
            (unsigned)TSCH_DC_LIMIT_X100);
+
+  for(uint8_t ch_idx = 0; ch_idx < TSCH_DC_CHANNEL_NUM; ch_idx++) {
+    LOG_INFO("  Channel %u: %u\n", ch_idx, TSCH_DEFAULT_HOPPING_SEQUENCE[ch_idx]);
+    channel_info[ch_idx] = TSCH_DEFAULT_HOPPING_SEQUENCE[ch_idx];
+  }
 }
 
 /*---------------------------------------------------------------------------*/
 void
-tsch_dc_record_tx(uint32_t tx_duration_us)
+tsch_dc_record_tx(uint8_t channel, uint32_t tx_duration_us)
 {
   uint32_t cur_slice;
-  uint8_t idx;
+  uint8_t bucket_idx;
+  int8_t ch_idx;
 
   if(!initialized) {
     return;
@@ -200,40 +224,41 @@ tsch_dc_record_tx(uint32_t tx_duration_us)
     return;
   }
 
+  ch_idx = find_channel_idx(channel);
+  if(ch_idx < 0) {
+    /* Channel not in hopping sequence; ignore. */
+    return;
+  }
+
   cur_slice = current_slice_idx();
-  idx = (uint8_t)(cur_slice % TSCH_DC_BUCKETS);
+  bucket_idx = (uint8_t)(cur_slice % TSCH_DC_BUCKETS);
 
-  /* If we are the first writer in this slice, the bucket is stale
-   * (it holds data from a Tobs ago) and must be cleared first. */
-  refresh_bucket(idx, cur_slice);
+  refresh_bucket((uint8_t)ch_idx, bucket_idx, cur_slice);
 
-  /* Cap a single bucket at TSCH_DC_BUCKET_US to avoid pathological
-   * accumulation if the caller reports a duration larger than the
-   * bucket itself (a misconfiguration; should never happen with
-   * realistic packet sizes). */
   if(tx_duration_us > TSCH_DC_BUCKET_US) {
     tx_duration_us = TSCH_DC_BUCKET_US;
   }
-  if(buckets[idx].ton_us + tx_duration_us < buckets[idx].ton_us) {
-    /* Defensive: addition would overflow uint32_t (≈71 minutes of
-     * tx in a single bucket — unreachable in practice). */
-    buckets[idx].ton_us = TSCH_DC_BUCKET_US;
+  if(buckets[ch_idx][bucket_idx].ton_us + tx_duration_us
+     < buckets[ch_idx][bucket_idx].ton_us) {
+    buckets[ch_idx][bucket_idx].ton_us = TSCH_DC_BUCKET_US;
   } else {
-    buckets[idx].ton_us += tx_duration_us;
+    buckets[ch_idx][bucket_idx].ton_us += tx_duration_us;
   }
 }
 
+
 /*---------------------------------------------------------------------------*/
 tsch_dc_result_t
-tsch_dc_check_allowed(uint32_t planned_tx_us)
+tsch_dc_check_allowed(uint8_t channel, uint32_t planned_tx_us)
 {
   uint32_t cur_slice;
   uint32_t ton_cum;
   uint64_t projected_ratio_x100;
   int_master_status_t cs;
+  int8_t ch_idx;
 
 #if !TSCH_DC_ENFORCE
-  /* Observation-only mode: never block. */
+  (void)channel;
   (void)planned_tx_us;
   return TSCH_DC_OK;
 #else
@@ -242,17 +267,17 @@ tsch_dc_check_allowed(uint32_t planned_tx_us)
     return TSCH_DC_ERROR;
   }
 
+  ch_idx = find_channel_idx(channel);
+  if(ch_idx < 0) {
+    return TSCH_DC_ERROR;
+  }
+
   cur_slice = current_slice_idx();
 
-  /* Critical section: ensure ton_cum is consistent with respect to
-   * an interleaving tsch_dc_record_tx() invocation. */
   cs = critical_enter();
-  ton_cum = compute_total_ton_us(cur_slice);
+  ton_cum = compute_total_ton_us((uint8_t)ch_idx, cur_slice);
   critical_exit(cs);
 
-  /* projected = (ton_cum + planned) / Tobs, expressed in basis points
-   * (x100). 64-bit intermediate to avoid overflow when ton_cum is
-   * close to Tobs. */
   projected_ratio_x100 =
       ((uint64_t)(ton_cum + planned_tx_us) * 10000UL) / TSCH_DC_TOBS_US;
 
@@ -266,27 +291,31 @@ tsch_dc_check_allowed(uint32_t planned_tx_us)
 
 /*---------------------------------------------------------------------------*/
 uint16_t
-tsch_dc_get_current_percent_x100(void)
+tsch_dc_get_current_percent_x100(uint8_t channel)
 {
   uint32_t cur_slice;
   uint32_t ton_cum;
   uint64_t ratio_x100;
   int_master_status_t cs;
+  int8_t ch_idx;
 
   if(!initialized) {
+    return 0;
+  }
+
+  ch_idx = find_channel_idx(channel);
+  if(ch_idx < 0) {
     return 0;
   }
 
   cur_slice = current_slice_idx();
 
   cs = critical_enter();
-  ton_cum = compute_total_ton_us(cur_slice);
+  ton_cum = compute_total_ton_us((uint8_t)ch_idx, cur_slice);
   critical_exit(cs);
 
   ratio_x100 = ((uint64_t)ton_cum * 10000UL) / TSCH_DC_TOBS_US;
 
-  /* Cap at 100% to avoid surprising callers with values > 10000
-   * in the (nominally impossible) event of arithmetic anomalies. */
   if(ratio_x100 > 10000UL) {
     return 10000;
   }

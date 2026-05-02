@@ -48,6 +48,10 @@
 /******************* Configure TSCH ********************/
 /*******************************************************/
 
+// #define TSCH_CONF_DC_BUCKET_US  ((uint32_t)100000UL)   /* 100 ms */
+// #define TSCH_CONF_DC_BUCKETS    100                     /* Tobs = 10 sn */
+// #define TSCH_CONF_DC_LIMIT_X100 5                       /* %0.05 */
+
 /* IEEE802.15.4 PANID */
 #define IEEE802154_CONF_PANID 0x81a5
 

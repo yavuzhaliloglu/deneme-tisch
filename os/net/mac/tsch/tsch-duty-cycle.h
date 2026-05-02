@@ -74,10 +74,18 @@
 
 #include "contiki.h"
 #include <stdint.h>
+#include "os/net/mac/tsch/tsch-const.h"
+#include "os/net/mac/tsch/tsch-conf.h"
 
 /*---------------------------------------------------------------------------*/
 /* Configuration                                                             */
 /*---------------------------------------------------------------------------*/
+
+/**
+ * \brief Number of channels in the hopping sequence.
+ */
+
+#define TSCH_DC_CHANNEL_NUM (sizeof(TSCH_DEFAULT_HOPPING_SEQUENCE) / sizeof(TSCH_DEFAULT_HOPPING_SEQUENCE[0])) 
 
 /**
  * \brief Number of buckets in the sliding window.
@@ -198,7 +206,7 @@ void tsch_dc_init(void);
  *                       measured as the time the radio was actively
  *                       radiating (preamble through end of payload).
  */
-void tsch_dc_record_tx(uint32_t tx_duration_us);
+void tsch_dc_record_tx(uint8_t channel, uint32_t tx_duration_us);
 
 /**
  * \brief Check whether a planned transmission is permitted under the
@@ -219,7 +227,7 @@ void tsch_dc_record_tx(uint32_t tx_duration_us);
  * \retval TSCH_DC_OVERFLOW  Would exceed the duty cycle limit.
  * \retval TSCH_DC_ERROR     Module not initialized, or invalid argument.
  */
-tsch_dc_result_t tsch_dc_check_allowed(uint32_t planned_tx_us);
+tsch_dc_result_t tsch_dc_check_allowed(uint8_t channel, uint32_t planned_tx_us);
 
 /**
  * \brief Return the current duty cycle ratio in basis points (x100).
@@ -234,7 +242,7 @@ tsch_dc_result_t tsch_dc_check_allowed(uint32_t planned_tx_us);
  *         not been initialized or no transmissions have been recorded.
  *         Capped at 10000 (100%) to avoid arithmetic anomalies.
  */
-uint16_t tsch_dc_get_current_percent_x100(void);
+uint16_t tsch_dc_get_current_percent_x100(uint8_t channel);
 
 /** @} */
 /** @} */
