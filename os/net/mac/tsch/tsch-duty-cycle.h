@@ -42,13 +42,15 @@
  *         Duty cycle enforcement for TSCH per ETSI EN 300 220-2 V3.3.1.
  *
  *         Implements a sliding-window observer of cumulative on-time
- *         (Ton_cum) over a configurable observation period (Tobs). The
- *         window is divided into TSCH_DC_BUCKETS equal slices of
- *         TSCH_DC_BUCKET_US microseconds each. Each completed
+ *         (Ton_cum) over a configurable observation period (Tobs),
+ *         tracked independently for each channel in the TSCH hopping
+ *         sequence. The window is divided into TSCH_DC_BUCKETS equal
+ *         slices of TSCH_DC_BUCKET_US microseconds each. Each completed
  *         transmission contributes its on-air duration to the bucket
- *         corresponding to its start time. The duty cycle ratio is
- *         derived as Ton_cum / Tobs and compared against a parametric
- *         limit (TSCH_DC_LIMIT_X100).
+ *         corresponding to its start time, in the row associated with
+ *         the channel on which it was sent. The per-channel duty cycle
+ *         ratio is derived as Ton_cum / Tobs and compared against a
+ *         parametric limit (TSCH_DC_LIMIT_X100).
  *
  *         The module is platform-independent and band-agnostic. The
  *         same object code runs unchanged on Phase 1 (Z1 @ 2.4 GHz,
@@ -82,10 +84,15 @@
 /*---------------------------------------------------------------------------*/
 
 /**
- * \brief Number of channels in the hopping sequence.
+ * \brief Number of channels tracked by the duty cycle observer.
+ *
+ *        Derived at compile time from the size of
+ *        TSCH_DEFAULT_HOPPING_SEQUENCE. The observer allocates one
+ *        independent sliding window per entry in this sequence, so the
+ *        per-channel duty cycle limit is enforced separately on each
+ *        physical channel used by TSCH.
  */
-
-#define TSCH_DC_CHANNEL_NUM (sizeof(TSCH_DEFAULT_HOPPING_SEQUENCE) / sizeof(TSCH_DEFAULT_HOPPING_SEQUENCE[0])) 
+#define TSCH_DC_CHANNEL_NUM (sizeof(TSCH_DEFAULT_HOPPING_SEQUENCE) / sizeof(TSCH_DEFAULT_HOPPING_SEQUENCE[0]))
 
 /**
  * \brief Number of buckets in the sliding window.
@@ -178,9 +185,11 @@ typedef enum {
 /**
  * \brief Initialize the duty cycle observer.
  *
- *        Clears all buckets and records the module start time. Must be
- *        called once at TSCH startup, before any record_tx or
- *        check_allowed invocation.
+ *        Clears all per-channel buckets, populates the internal
+ *        channel-to-row lookup table from TSCH_DEFAULT_HOPPING_SEQUENCE,
+ *        and records the module start time. Must be called once at
+ *        TSCH startup, before any record_tx or check_allowed
+ *        invocation.
  *
  *        Safe to call from process context. Not safe from interrupt
  *        or slot context.
@@ -188,59 +197,82 @@ typedef enum {
 void tsch_dc_init(void);
 
 /**
- * \brief Record a completed transmission.
+ * \brief Record a completed transmission on a given channel.
  *
- *        Updates the sliding window so that subsequent check_allowed()
- *        calls reflect the new on-time. Intended to be called from the
- *        TSCH slot context immediately after the radio has finished
- *        transmitting (regardless of MAC-level ACK outcome -- duty cycle
- *        accounts for energy radiated, not for delivery success).
+ *        Updates the per-channel sliding window so that subsequent
+ *        check_allowed() calls for the same channel reflect the new
+ *        on-time. Intended to be called from the TSCH slot context
+ *        immediately after the radio has finished transmitting
+ *        (regardless of MAC-level ACK outcome -- duty cycle accounts
+ *        for energy radiated, not for delivery success).
  *
  *        This function is O(1) and performs no logging, allocation, or
  *        floating-point operations. Safe for slot context.
  *
- *        If the module has not been initialized via tsch_dc_init(),
- *        the call is silently ignored.
+ *        The call is silently ignored if any of the following hold:
+ *        the module has not been initialized via tsch_dc_init(),
+ *        \p tx_duration_us is zero, or \p channel is not present in
+ *        TSCH_DEFAULT_HOPPING_SEQUENCE.
  *
+ * \param channel        Physical channel on which the transmission
+ *                       took place. Must be one of the channels in
+ *                       TSCH_DEFAULT_HOPPING_SEQUENCE; otherwise the
+ *                       call is a no-op.
  * \param tx_duration_us Duration of the transmission in microseconds,
  *                       measured as the time the radio was actively
  *                       radiating (preamble through end of payload).
+ *                       Values larger than TSCH_DC_BUCKET_US are
+ *                       clamped to a single bucket's capacity.
  */
 void tsch_dc_record_tx(uint8_t channel, uint32_t tx_duration_us);
 
 /**
- * \brief Check whether a planned transmission is permitted under the
- *        current duty cycle limit.
+ * \brief Check whether a planned transmission on a given channel is
+ *        permitted under the current per-channel duty cycle limit.
  *
- *        Computes (Ton_cum + planned_tx_us) and compares the resulting
- *        ratio against TSCH_DC_LIMIT_X100. Does not modify state.
+ *        Computes (Ton_cum + planned_tx_us) for the sliding window
+ *        associated with \p channel and compares the resulting ratio
+ *        against TSCH_DC_LIMIT_X100. Does not modify state.
  *
  *        When TSCH_DC_ENFORCE is 0, this function always returns
- *        TSCH_DC_OK (observation-only mode).
+ *        TSCH_DC_OK (observation-only mode), regardless of the channel
+ *        argument.
  *
  *        This function is O(TSCH_DC_BUCKETS) and uses only integer
  *        arithmetic. Safe for slot context.
  *
+ * \param channel       Physical channel on which the transmission is
+ *                      planned. Must be one of the channels in
+ *                      TSCH_DEFAULT_HOPPING_SEQUENCE.
  * \param planned_tx_us Planned transmission duration in microseconds.
  *
  * \retval TSCH_DC_OK        The transmission is allowed.
- * \retval TSCH_DC_OVERFLOW  Would exceed the duty cycle limit.
- * \retval TSCH_DC_ERROR     Module not initialized, or invalid argument.
+ * \retval TSCH_DC_OVERFLOW  Would exceed the duty cycle limit on
+ *                           \p channel.
+ * \retval TSCH_DC_ERROR     Module not initialized, or \p channel is
+ *                           not present in the hopping sequence.
  */
 tsch_dc_result_t tsch_dc_check_allowed(uint8_t channel, uint32_t planned_tx_us);
 
 /**
- * \brief Return the current duty cycle ratio in basis points (x100).
+ * \brief Return the current duty cycle ratio for a given channel,
+ *        in basis points (x100).
  *
- *        Computed as (Ton_cum * 10000) / Tobs. Directly comparable to
- *        TSCH_DC_LIMIT_X100. Useful for diagnostics, runtime statistics,
- *        and figures in the accompanying paper.
+ *        Computed as (Ton_cum * 10000) / Tobs over the sliding window
+ *        of \p channel. Directly comparable to TSCH_DC_LIMIT_X100.
+ *        Useful for diagnostics, runtime statistics, and figures in
+ *        the accompanying paper.
  *
  *        Safe to call from any context.
  *
- * \return Current duty cycle in basis points. Zero if the module has
- *         not been initialized or no transmissions have been recorded.
- *         Capped at 10000 (100%) to avoid arithmetic anomalies.
+ * \param channel Physical channel to query. Must be one of the
+ *                channels in TSCH_DEFAULT_HOPPING_SEQUENCE.
+ *
+ * \return Current duty cycle for \p channel in basis points. Zero if
+ *         the module has not been initialized, no transmissions have
+ *         been recorded on \p channel, or \p channel is not present
+ *         in the hopping sequence. Capped at 10000 (100%) to avoid
+ *         arithmetic anomalies.
  */
 uint16_t tsch_dc_get_current_percent_x100(uint8_t channel);
 
